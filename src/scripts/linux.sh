@@ -38,13 +38,7 @@ download_ppa_file() {
   local file=$1
   local target=$2
   local root
-  local available_roots=()
-  if [[ "$ID" = ubuntu || "${VERSION_ID//./}" -ge 2604 ]]; then
-    available_roots=("https://packages.sury.org/php" "https://ppa.setup-php.com/sury")
-  fi
-  if [[ "${VERSION_ID//./}" -lt 2604 ]]; then
-    available_roots+=("https://ppa.launchpadcontent.net/ondrej/php/ubuntu" "https://ppa.setup-php.com/ondrej/php/ubuntu")
-  fi
+  local available_roots=("https://packages.sury.org/php" "https://ppa.setup-php.com/sury")
   local roots=()
   if [[ -n "${preferred_ppa_root:-}" ]]; then
     roots+=("$preferred_ppa_root")
