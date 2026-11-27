@@ -82,21 +82,38 @@ filter_extensions() {
   echo "${filtered_extensions[@]}"
 }
 
-setup_extensions_helper() {
+extract_portable_extension() {
+  local formula=$1 name=$2 bottle sha
+  brew fetch "$formula" || return 1
+  bottle=$(brew --cache "$formula") || return 1
+  sha=$(shasum -a 256 < "$bottle") || return 1
+  brew info --json=v2 "$formula" | jq -e --arg sha "${sha%% *}" \
+    'any(.formulae[0].bottle.stable.files[]; .sha256 == $sha and .cellar == ":any_skip_relocation")' >/dev/null || return 1
+  tar -xOf "$bottle" "${formula##*/}/*/$name.so" > "$3"
+}
+
+setup_extensions_helper() (
   dependent_extension=$1
   dependency_extension=$2
   extension_dir=$3
   dependency_extension_name="$(basename "$(echo "$dependency_extension" | cut -d'@' -f 1)")"
   cached_extension="${deps_cache_directory:?}/$dependency_extension_name.so"
-  if ! [ -e "$cached_extension" ]; then
-    brew install "$dependency_extension"
-    sudo find "$brew_cellar/$dependency_extension_name@${version:?}" -name "$dependency_extension_name.so" -exec cp {} "$cached_extension" \;
+  if ! [ -s "$cached_extension" ]; then
+    local tmp
+    tmp=$(mktemp "$cached_extension.XXXXXX") || return 1
+    trap 'rm -f "$tmp"' EXIT
+    if brew install "$dependency_extension"; then
+      cp "$brew_prefix/opt/${dependency_extension##*/}/$dependency_extension_name.so" "$tmp" || return 1
+    else
+      extract_portable_extension "$dependency_extension" "$dependency_extension_name" "$tmp" || return 1
+    fi
+    [ -s "$tmp" ] && chmod 644 "$tmp" && mv -f "$tmp" "$cached_extension" || return 1
   else
     echo "Found $dependency_extension_name extension in cache"
-    sudo cp "$cached_extension" "$extension_dir/"
   fi
+  sudo install -m 644 "$cached_extension" "$extension_dir/$dependency_extension_name.so" || return 1
   add_config "$dependent_extension" "$dependency_extension_name"
-}
+)
 
 setup_extensions() {
   requested_extension=$1
@@ -107,7 +124,7 @@ setup_extensions() {
   sudo mkdir -p "$cache_directory"/"$dependent_extension"
   echo "::group::Logs to set up extensions required for $requested_extension"
   for dependency_extension in "${dependency_extensions_array[@]}"; do
-    setup_extensions_helper "$dependent_extension" "$dependency_extension" "$extension_dir"
+    setup_extensions_helper "$dependent_extension" "$dependency_extension" "$extension_dir" || return 1
   done
   echo "::endgroup::"
   add_log "${tick:?}" "${dependency_extensions_array[@]}"
@@ -153,7 +170,10 @@ restore_library_helper() {
     if command -v gtar >/dev/null; then
       sudo gtar -I "zstd -d" -xf "$cache_dir"/"$dep_name".tar.zst -C "$brew_cellar"
     else
-      sudo zstd -dq "$cache_dir"/"$dep_name".tar.zst && sudo tar -xf "$cache_dir"/"$dep_name".tar -C "$brew_cellar"
+      (
+        set -o pipefail
+        zstd -dcq "$cache_dir/$dep_name.tar.zst" | sudo tar -xf - -C "$brew_cellar"
+      )
     fi || return 1
   fi
   if ! [ -d "$brew_prefix/opt/$dep_name" ]; then
@@ -225,7 +245,7 @@ setup_dependencies() {
       fi
       if [[ -n "${extension_array[*]// /}" ]] && [ "${skip_dependency_extensions:=}" != "true" ]; then
         step_log "Setup extensions for $extension"
-        setup_extensions "$extension" "$extension_dir" "${extension_array[@]}"
+        setup_extensions "$extension" "$extension_dir" "${extension_array[@]}" || return 1
       fi
     done
   fi
