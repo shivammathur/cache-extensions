@@ -103,12 +103,16 @@ setup_extensions_helper() (
       staging=$(mktemp -d "$deps_cache_directory/.download.XXXXXX") || return 1
       trap 'rm -rf "$staging"' EXIT
       download_ppa_package "php${version:?}-$dependency_extension" "$staging/package.deb" || return 1
-      sudo dpkg-deb -x "$staging/package.deb" / || return 1
-      sudo cp -p "$extension_dir/$dependency_extension.so" "$staging/extension.so" && mv -f "$staging/extension.so" "$cached_extension" || return 1
-      fix_ownership "$extension_dir"
+      sudo dpkg-deb -x "$staging/package.deb" / &&
+        sudo cp -p "$extension_dir/$dependency_extension.so" "$staging/extension.so" &&
+        mv -f "$staging/extension.so" "$cached_extension" &&
+        fix_ownership "$extension_dir"
     else
       sudo cp "$cached_extension" "$extension_dir/"
-    fi
+    fi || {
+      sudo rm -f "$extension_dir/$dependency_extension.so"
+      return 1
+    }
   fi
 )
 
