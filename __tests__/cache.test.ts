@@ -72,6 +72,7 @@ type TestDirs = {
   root: string;
   runnerTemp: string;
   toolCache: string;
+  cacheDir: string;
 };
 
 function createTestDirs(): TestDirs {
@@ -82,7 +83,9 @@ function createTestDirs(): TestDirs {
   mkdirSync(runnerTemp, {recursive: true});
   mkdirSync(toolCache, {recursive: true});
 
-  return {root, runnerTemp, toolCache};
+  const cacheDir = join(toolCache, 'deps', 'x86_64-20230831');
+  writeFileSync(join(runnerTemp, 'deps-dir'), cacheDir);
+  return {root, runnerTemp, toolCache, cacheDir};
 }
 
 function removeTestDirs(dirs: TestDirs): void {
@@ -199,7 +202,7 @@ describe('cache.ts', () => {
     await cache.handleDependencies('xdebug', '8.3', 'linux');
 
     expect(restoreCache).toHaveBeenCalledWith(
-      [join(dirs.toolCache, 'deps')],
+      [dirs.cacheDir],
       'cache-v2-deps',
       ['cache-v2-deps']
     );
@@ -240,19 +243,19 @@ describe('cache.ts', () => {
 
   it('saves the dependency cache when the directory exists and no cache is restored', async () => {
     writeKeyOutput(dirs.runnerTemp, 'cache-v4');
-    mkdirSync(join(dirs.toolCache, 'deps'), {recursive: true});
+    mkdirSync(dirs.cacheDir, {recursive: true});
 
     await cache.handleDependencies('xdebug', '8.3', 'linux');
 
     expect(saveCache).toHaveBeenCalledWith(
-      [join(dirs.toolCache, 'deps')],
+      [dirs.cacheDir],
       'cache-v4-deps'
     );
   });
 
   it('falls back to a secondary cache key when the first save fails', async () => {
     writeKeyOutput(dirs.runnerTemp, 'cache-v5');
-    mkdirSync(join(dirs.toolCache, 'deps'), {recursive: true});
+    mkdirSync(dirs.cacheDir, {recursive: true});
     saveCache
       .mockRejectedValueOnce(new Error('primary save failed'))
       .mockResolvedValueOnce(1);
@@ -261,12 +264,12 @@ describe('cache.ts', () => {
 
     expect(saveCache).toHaveBeenNthCalledWith(
       1,
-      [join(dirs.toolCache, 'deps')],
+      [dirs.cacheDir],
       'cache-v5-deps'
     );
     expect(saveCache).toHaveBeenNthCalledWith(
       2,
-      [join(dirs.toolCache, 'deps')],
+      [dirs.cacheDir],
       'cache-v5-deps-take-2'
     );
   });

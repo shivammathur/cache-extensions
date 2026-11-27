@@ -18,13 +18,15 @@ add_log() {
 }
 
 get_api_version_from_repo() {
-  php_header="https://raw.githubusercontent.com/php/php-src/PHP-$version/main/php.h"
-  status_code=$(curl -sSL -o /tmp/php.h -w "%{http_code}" "$php_header")
-  if [ "$status_code" != "200" ]; then
-    curl -sSL --retry 5 "${php_header/PHP-$version/master}" | grep "PHP_API_VERSION" | cut -d' ' -f 3
-  else
-    grep "PHP_API_VERSION" /tmp/php.h | cut -d' ' -f 3
+  local php_header="https://raw.githubusercontent.com/php/php-src/PHP-$version/main/php.h"
+  local header="${RUNNER_TEMP:?}/php.h" status_code
+  status_code=$(curl -sSL -o "$header" -w "%{http_code}" "$php_header") || return 1
+  if [ "$status_code" = 404 ]; then
+    curl -fsSL --retry 5 -o "$header" "${php_header/PHP-$version/master}" || return 1
+  elif [ "$status_code" != 200 ]; then
+    return 1
   fi
+  awk '$1 == "#define" && $2 == "PHP_API_VERSION" { print $3; exit }' "$header"
 }
 
 get_api_version() {
@@ -49,8 +51,15 @@ get_api_version() {
 }
 
 fix_ownership() {
-  dir=$1
-  sudo chown -R "$USER":"$(id -g -n)" "$(dirname "$dir")"
+  sudo chown -R "$USER":"$(id -g -n)" "${1:?}"
+}
+
+wait_for_jobs() {
+  local pid status=0
+  for pid in "$@"; do
+    wait "$pid" || status=1
+  done
+  return "$status"
 }
 
 add_config() {
@@ -103,19 +112,26 @@ data() {
   old_versions="5.[3-5]"
   date='20260314'
   arch=$(uname -m)
+  if [[ "$os" = Linux || "$os" = Darwin ]]; then
+    if ! api_version=$(get_api_version) || [[ ! "$api_version" =~ ^[0-9]{8}$ ]]; then
+      echo "Could not determine the PHP $version API version" >&2
+      return 1
+    fi
+    local deps_dir="${RUNNER_TOOL_CACHE:?}/deps/$arch-$api_version"
+    sudo install -d -o "$USER" "$deps_dir" || return 1
+    printf '%s' "$deps_dir" > "${RUNNER_TEMP:?}/deps-dir" || return 1
+  fi
   if [ "$os" = "Linux" ]; then
     . /etc/os-release
     os=$os-$VERSION_CODENAME-$arch
-    api_version=$(get_api_version)
     key="$key$(linux_php_semver)"
     dir=$(extension_dir_linux "$api_version")
-    sudo mkdir -p "$dir/deps" && fix_ownership "$dir"
+    sudo mkdir -p "$dir/deps" && fix_ownership "$dir" || return 1
   elif [ "$os" = "Darwin" ]; then
     os_version=$(sw_vers -productVersion)
     os=$os-$os_version-$arch
-    api_version=$(get_api_version)
     dir=$(extension_dir_darwin "$api_version")
-    sudo mkdir -p "$dir/deps" && fix_ownership "$dir"
+    sudo mkdir -p "$dir/deps" && fix_ownership "$dir" || return 1
   else
     os="Windows-$arch"
     dir='C:\\tools\\php\\ext'
@@ -141,8 +157,8 @@ data() {
 dependencies() {
   if [ "$os" = "Linux" ] || [ "$os" = "Darwin" ]; then
     export ext_config_directory="/tmp/extcache"
-    export deps_cache_directory="${RUNNER_TOOL_CACHE}"/deps
-    sudo mkdir -p "$deps_cache_directory"
+    export deps_cache_directory
+    deps_cache_directory=$(cat "${RUNNER_TEMP:?}/deps-dir") || return 1
     setup_dependencies "$extensions" "$(cat "${RUNNER_TEMP:?}"/dir)"
   fi
 }

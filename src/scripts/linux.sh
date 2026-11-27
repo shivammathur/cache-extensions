@@ -49,7 +49,7 @@ download_ppa_file() {
   done
   rm -f "$target"
   for root in "${roots[@]}"; do
-    if curl -H "User-Agent: Debian APT-HTTP/GHA(ce)" --connect-timeout 5 -o "$target" -fsL "$root/$file"; then
+    if curl -H "User-Agent: Debian APT-HTTP/GHA(ce)" --connect-timeout 5 --speed-limit 1 --speed-time 15 -o "$target" -fsL "$root/$file"; then
       preferred_ppa_root=$root
       return 0
     fi
@@ -71,44 +71,46 @@ get_dependencies() {
   package=$1
   prefix=$2
   list_deps="$(grep "${package#*-}" "${script_dir:?}"/../lists/linux-deps | cut -d '=' -f 2 | grep -Eo "$prefix.*")"
-  IFS=$'\n' read -d '' -r -a package_deps < <(sed -n '/Package:\s'"$package"'/,/^$/p' /tmp/Packages | grep '^Depends:' | cut -d ':' -f2- | tr ',' '\n' | grep -E '^\s*'"$prefix" | cut -d '(' -f1 | sed 's/^\s*//;s/\s*$//' | sort -u);
+  IFS=$'\n' read -d '' -r -a package_deps < <(get_package_field "$package" Depends | tr ',' '\n' | grep -E '^\s*'"$prefix" | cut -d '(' -f1 | sed 's/^\s*//;s/\s*$//' | sort -u)
   deps=()
   [[ -n "${list_deps[*]}" ]] && deps+=("${list_deps[@]}")
   [[ -n "${package_deps[*]}" ]] && deps+=("${package_deps[@]}")
   echo "${deps[@]}"
 }
 
-get_package_file() {
-  package=$1
-  awk -v package="$package" '
-    $1 == "Package:" && $2 == package { found = 1 }
-    found && $1 == "Filename:" { print $2; exit }
-    found && /^$/ { found = 0 }
+get_package_field() {
+  awk -v package="$1" -v field="$2:" '
+    $1 == "Package:" { found = ($2 == package) }
+    found && $1 == field { sub(/^[^:]*:[[:blank:]]*/, ""); print; exit }
   ' /tmp/Packages | tr -d '\r'
 }
 
 download_ppa_package() {
   package=$1
   target=$2
-  file=$(get_package_file "$package")
+  file=$(get_package_field "$package" Filename)
+  [[ -n "$file" ]] || return 1
   download_ppa_file "$file" "$target"
 }
 
-setup_extensions_helper() {
+setup_extensions_helper() (
   dependency_extension=$1
   extension_dir=$2
   cached_extension="${deps_cache_directory:?}/$dependency_extension.so"
   if ! [ -e "$extension_dir/$dependency_extension.so" ]; then
     if ! [ -e "$cached_extension" ]; then
-      download_ppa_package "php${version:?}-$dependency_extension" "/tmp/$dependency_extension".deb || return 1
-      sudo dpkg-deb -x "/tmp/$dependency_extension".deb /
-      sudo cp "$extension_dir/$dependency_extension.so" "$cached_extension"
+      local staging
+      staging=$(mktemp -d "$deps_cache_directory/.download.XXXXXX") || return 1
+      trap 'rm -rf "$staging"' EXIT
+      download_ppa_package "php${version:?}-$dependency_extension" "$staging/package.deb" || return 1
+      sudo dpkg-deb -x "$staging/package.deb" / || return 1
+      sudo cp -p "$extension_dir/$dependency_extension.so" "$staging/extension.so" && mv -f "$staging/extension.so" "$cached_extension" || return 1
       fix_ownership "$extension_dir"
     else
       sudo cp "$cached_extension" "$extension_dir/"
     fi
   fi
-}
+)
 
 setup_extensions() {
   extension_dir=$1
@@ -119,7 +121,7 @@ setup_extensions() {
     setup_extensions_helper "$dependency_extension" "$extension_dir" &
     to_wait+=($!)
   done
-  wait "${to_wait[@]}"
+  wait_for_jobs "${to_wait[@]}" || return 1
   add_log "${tick:?}" "${dependency_extension_array[@]}"
 }
 
@@ -151,10 +153,11 @@ setup_libraries() {
       echo "::group::Logs to set up required libraries"
       sudo DEBIAN_FRONTEND=noninteractive apt-fast install --no-install-recommends --no-upgrade -y "${libraries_array[@]}" || (sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-fast install --no-install-recommends --no-upgrade -y "${libraries_array[@]}")
       ec="$?"
-      [[ "$libraries" = *libgd* ]] && add_ppa_package libgd3
+      if [[ "$libraries" = *libgd* ]]; then add_ppa_package libgd3 || ec=1; fi
       echo "::endgroup::"
       if [ "$ec" -eq "0" ]; then mark="${tick:?}"; else mark="${cross:?}"; fi
       add_log "$mark" "${libraries_array[@]//\[0-9]*$/}"
+      return "$ec"
     fi
   fi
 }
@@ -183,7 +186,7 @@ setup_dependencies() {
     done
   done
   if [[ -n "${libraries// /}" ]]; then
-    setup_libraries "$libraries"
+    setup_libraries "$libraries" || return 1
   fi
   if [[ -n "${extension_packages// /}" ]] && [ "${skip_dependency_extensions:=}" != "true" ]; then
     setup_extensions "$extension_dir" "${extension_packages//php$version-/}"

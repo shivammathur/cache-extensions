@@ -3,11 +3,10 @@ import * as cache from '@actions/cache';
 import * as core from '@actions/core';
 import * as spu from 'setup-php/lib/utils.js';
 import {existsSync, realpathSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as utils from './utils.js';
 
-const DEPENDENCY_CACHE_DIR = 'deps';
 const DEPENDENCY_CACHE_PLATFORMS = new Set<NodeJS.Platform>([
   'darwin',
   'linux'
@@ -51,10 +50,7 @@ export async function handleDependencies(
   }
 
   const cacheKey = `${await utils.getOutput('key')}-deps`;
-  const cacheDir = join(
-    await spu.readEnv('RUNNER_TOOL_CACHE'),
-    DEPENDENCY_CACHE_DIR
-  );
+  const cacheDir = await utils.getOutput('deps-dir');
   const cacheHit = await cache.restoreCache([cacheDir], cacheKey, [cacheKey]);
   const dependencyScript = utils.scriptCall(
     'dependencies',

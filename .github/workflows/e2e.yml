@@ -45,8 +45,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          test -d "${RUNNER_TOOL_CACHE}/deps"
-          find "${RUNNER_TOOL_CACHE}/deps" -mindepth 1 -print -quit | grep -q .
+          find "$(cat "$RUNNER_TEMP/deps-dir")" -type f -print -quit | grep -q .
 
       - name: Persist cache metadata
         shell: bash
@@ -129,8 +128,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          test -d "${RUNNER_TOOL_CACHE}/deps"
-          find "${RUNNER_TOOL_CACHE}/deps" -mindepth 1 -print -quit | grep -q .
+          find "$(cat "$RUNNER_TEMP/deps-dir")" -type f -print -quit | grep -q .
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
