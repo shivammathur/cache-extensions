@@ -38,10 +38,12 @@ download_ppa_file() {
   local file=$1
   local target=$2
   local root
-  local available_roots=("https://ppa.launchpadcontent.net" "https://ppa.setup-php.com")
-  if [[ "${VERSION_ID//./}" -ge 2604 ]]; then
-    available_roots=("https://packages.sury.org/php")
-    file="${file#ondrej/php/ubuntu/}"
+  local available_roots=()
+  if [[ "$ID" = ubuntu || "${VERSION_ID//./}" -ge 2604 ]]; then
+    available_roots=("https://packages.sury.org/php" "https://ppa.setup-php.com/sury")
+  fi
+  if [[ "${VERSION_ID//./}" -lt 2604 ]]; then
+    available_roots+=("https://ppa.launchpadcontent.net/ondrej/php/ubuntu" "https://ppa.setup-php.com/ondrej/php/ubuntu")
   fi
   local roots=()
   if [[ -n "${preferred_ppa_root:-}" ]]; then
@@ -66,7 +68,7 @@ fetch_package() {
   if ! [ -e /tmp/Packages ]; then
     . /etc/os-release
     arch=$(dpkg --print-architecture)
-    download_ppa_file "ondrej/php/ubuntu/dists/$VERSION_CODENAME/main/binary-$arch/Packages.gz" "/tmp/Packages.gz" || return 1
+    download_ppa_file "dists/$VERSION_CODENAME/main/binary-$arch/Packages.gz" "/tmp/Packages.gz" || return 1
     gzip -df /tmp/Packages.gz
   fi
 }
@@ -95,7 +97,7 @@ download_ppa_package() {
   package=$1
   target=$2
   file=$(get_package_file "$package")
-  download_ppa_file "ondrej/php/ubuntu/$file" "$target"
+  download_ppa_file "$file" "$target"
 }
 
 setup_extensions_helper() {
