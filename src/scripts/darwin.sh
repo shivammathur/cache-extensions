@@ -82,21 +82,38 @@ filter_extensions() {
   echo "${filtered_extensions[@]}"
 }
 
-setup_extensions_helper() {
+extract_portable_extension() {
+  local formula=$1 name=$2 bottle sha
+  brew fetch "$formula" || return 1
+  bottle=$(brew --cache "$formula") || return 1
+  sha=$(shasum -a 256 < "$bottle") || return 1
+  brew info --json=v2 "$formula" | jq -e --arg sha "${sha%% *}" \
+    'any(.formulae[0].bottle.stable.files[]; .sha256 == $sha and .cellar == ":any_skip_relocation")' >/dev/null || return 1
+  tar -xOf "$bottle" "${formula##*/}/*/$name.so" > "$3"
+}
+
+setup_extensions_helper() (
   dependent_extension=$1
   dependency_extension=$2
   extension_dir=$3
   dependency_extension_name="$(basename "$(echo "$dependency_extension" | cut -d'@' -f 1)")"
   cached_extension="${deps_cache_directory:?}/$dependency_extension_name.so"
-  if ! [ -e "$cached_extension" ]; then
-    brew install "$dependency_extension"
-    sudo find "$brew_cellar/$dependency_extension_name@${version:?}" -name "$dependency_extension_name.so" -exec cp {} "$cached_extension" \;
+  if ! [ -s "$cached_extension" ]; then
+    local tmp
+    tmp=$(mktemp "$cached_extension.XXXXXX") || return 1
+    trap 'rm -f "$tmp"' EXIT
+    if brew install "$dependency_extension"; then
+      cp "$brew_prefix/opt/${dependency_extension##*/}/$dependency_extension_name.so" "$tmp" || return 1
+    else
+      extract_portable_extension "$dependency_extension" "$dependency_extension_name" "$tmp" || return 1
+    fi
+    [ -s "$tmp" ] && chmod 644 "$tmp" && mv -f "$tmp" "$cached_extension" || return 1
   else
     echo "Found $dependency_extension_name extension in cache"
-    sudo cp "$cached_extension" "$extension_dir/"
   fi
+  sudo install -m 644 "$cached_extension" "$extension_dir/$dependency_extension_name.so" || return 1
   add_config "$dependent_extension" "$dependency_extension_name"
-}
+)
 
 setup_extensions() {
   requested_extension=$1
@@ -107,39 +124,43 @@ setup_extensions() {
   sudo mkdir -p "$cache_directory"/"$dependent_extension"
   echo "::group::Logs to set up extensions required for $requested_extension"
   for dependency_extension in "${dependency_extensions_array[@]}"; do
-    setup_extensions_helper "$dependent_extension" "$dependency_extension" "$extension_dir"
+    setup_extensions_helper "$dependent_extension" "$dependency_extension" "$extension_dir" || return 1
   done
   echo "::endgroup::"
   add_log "${tick:?}" "${dependency_extensions_array[@]}"
 }
 
-add_library_helper() {
+add_library_helper() (
   dep_name=$1
   cache_dir=$2
-  [ -e "$cache_dir"/list ] && grep -Eq "^$dep_name" "$cache_dir"/list && return
-  echo "$dep_name" | sudo tee -a "$cache_dir"/list >/dev/null 2>&1
-  (
-    cd "$brew_cellar" || exit 1
-    if command -v gtar >/dev/null; then
-      sudo gtar -I "zstd -T0" -cf "$cache_dir"/"$dep_name".tar.zst "$dep_name"
-    else
-      sudo tar -cf - "$dep_name" | zstd -T0 > "$cache_dir"/"$dep_name".tar.zst
-    fi
-  )
-}
+  local manifest=$3 archive="$cache_dir/$dep_name.tar.zst" tmp
+  grep -Fxq "$dep_name" "$manifest" && return 0
+  cd "$brew_cellar" || return 1
+  tmp=$(mktemp "$archive.XXXXXX") || return 1
+  trap 'rm -f "$tmp"' EXIT
+  set -o pipefail
+  if command -v gtar >/dev/null; then
+    sudo gtar -I "zstd -T0" -cf "$tmp" "$dep_name"
+  else
+    sudo tar -cf - "$dep_name" | zstd -T0 > "$tmp"
+  fi || return 1
+  mv -f "$tmp" "$archive" && echo "$dep_name" >> "$manifest"
+)
 
 add_library() {
   lib=$1
   cache_dir=$2
-  brew list "$lib" &>/dev/null || brew install "$lib"
-  IFS=' ' read -r -a deps_array <<<"$(brew deps --formula "$lib" | tr '\n' ' ')"
+  brew list "$lib" &>/dev/null || brew install "$lib" || return 1
+  local dependencies
+  dependencies=$(brew deps --formula "$lib") || return 1
+  IFS=' ' read -r -a deps_array <<<"${dependencies//$'\n'/ }"
   to_wait=()
   for dep_name in "$lib" "${deps_array[@]}"; do
     dep_name="$(basename "$dep_name")"
-    add_library_helper "$dep_name" "$cache_dir" &
+    add_library_helper "$dep_name" "$cache_dir" "$3" &
     to_wait+=($!)
   done
-  wait "${to_wait[@]}"
+  wait_for_jobs "${to_wait[@]}"
 }
 
 restore_library_helper() {
@@ -149,8 +170,11 @@ restore_library_helper() {
     if command -v gtar >/dev/null; then
       sudo gtar -I "zstd -d" -xf "$cache_dir"/"$dep_name".tar.zst -C "$brew_cellar"
     else
-      sudo zstd -dq "$cache_dir"/"$dep_name".tar.zst && sudo tar -xf "$cache_dir"/"$dep_name".tar -C "$brew_cellar"
-    fi
+      (
+        set -o pipefail
+        zstd -dcq "$cache_dir/$dep_name.tar.zst" | sudo tar -xf - -C "$brew_cellar"
+      )
+    fi || return 1
   fi
   if ! [ -d "$brew_prefix/opt/$dep_name" ]; then
     brew link --force --overwrite "$dep_name" 2>/dev/null || true
@@ -167,27 +191,31 @@ restore_library() {
     restore_library_helper "$dep_name" "$cache_dir" &
     to_wait+=($!)
   done <"$cache_dir"/list
-  wait "${to_wait[@]}"
+  wait_for_jobs "${to_wait[@]}"
 }
 
-setup_libraries() {
+setup_libraries() (
   extension=$1
   shift 1
   libraries_array=("$@")
   ext_deps_dir="$deps_cache_directory/$extension"
   sudo cp -a "$tap_dir"/"$ext_tap"/.github/deps/"$extension"/*.rb "$tap_dir"/"$core_tap"/Formula/ 2>/dev/null || true
-  sudo mkdir -p "$ext_deps_dir"
+  mkdir -p "$ext_deps_dir" || return 1
   echo "::group::Logs to set up libraries required for $extension"
   if ! [ -e "$ext_deps_dir"/list ]; then
+    local manifest
+    manifest=$(mktemp "$ext_deps_dir/list.XXXXXX") || return 1
+    trap 'rm -f "$manifest"' EXIT
     for lib in "${libraries_array[@]}"; do
-      add_library "$lib" "$ext_deps_dir"
+      add_library "$lib" "$ext_deps_dir" "$manifest" || return 1
     done
+    mv -f "$manifest" "$ext_deps_dir/list" || return 1
   else
-    restore_library "$ext_deps_dir"
+    restore_library "$ext_deps_dir" || return 1
   fi
   echo "::endgroup::"
   add_log "$tick" "${libraries_array[@]}"
-}
+)
 
 setup_dependencies() {
   extensions=$1
@@ -213,11 +241,11 @@ setup_dependencies() {
       done
       if [[ -n "${libraries_array[*]// /}" ]]; then
         step_log "Setup libraries for $extension"
-        setup_libraries "$extension" "${libraries_array[@]}"
+        setup_libraries "$extension" "${libraries_array[@]}" || return 1
       fi
       if [[ -n "${extension_array[*]// /}" ]] && [ "${skip_dependency_extensions:=}" != "true" ]; then
         step_log "Setup extensions for $extension"
-        setup_extensions "$extension" "$extension_dir" "${extension_array[@]}"
+        setup_extensions "$extension" "$extension_dir" "${extension_array[@]}" || return 1
       fi
     done
   fi
