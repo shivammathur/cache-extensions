@@ -76,8 +76,8 @@
     "brace-expansion@1.x": "^1.1.21",
     "deepmerge": "https://codeload.github.com/shivammathur/deepmerge/tar.gz/9e04a97afa90b9d50883dd723f7d0fb0d2c16dca",
     "test-exclude": "^8.0.0",
-    "glob": "^14.0.3",
-    "minimatch": "^11.0.3",
+    "glob": "^14.0.7",
+    "minimatch": "^11.0.10",
     "undici": "^6.29.1"
   },
   "bugs": {
