@@ -180,10 +180,9 @@ setup_dependencies() {
     fetch_package || return 1
     libraries="$libraries $(get_dependencies "$extension_package" "lib")"
     IFS=' ' read -r -a dependency_extension_packages_array <<<"$(get_dependencies "$extension_package" "php$version-")"
-    extension_packages="$extension_packages ${dependency_extension_packages_array[*]}"
-    extension_packages="${extension_packages//php$version-common/}"
     for dependency_extension in "${dependency_extension_packages_array[@]}"; do
       if [[ "${dependency_extension#*-}" != 'common' && "$extension_package" != "$dependency_extension"* ]]; then
+        extension_packages="$extension_packages $dependency_extension"
         mkdir -p "$ext_config_directory/${extension_package#*-}"
         add_config "${extension_package#*-}" "${dependency_extension#*-}"
       fi
