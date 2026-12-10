@@ -53,19 +53,24 @@ get_formula_name() {
 }
 
 get_dependencies() {
+  local extension extension_name list_deps formula_name formula_file formula_deps dep deps=()
   extension=$1
   extension_name="$(get_lookup_extension_name "$extension")"
   list_deps="$(grep "^$extension_name=" "${script_dir:?}"/../lists/darwin-deps | cut -d '=' -f 2)"
   formula_name="$(get_formula_name "$extension")"
   formula_file="$tap_dir/$ext_tap/Formula/$formula_name@${version:?}.rb"
   if [ -e "$formula_file" ]; then
-    formula_deps="$(grep "depends_on" "$formula_file" | cut -d '"' -f 2 | tr '\n' ' ')"
-    formula_deps_from_macos="$(grep "uses_from_macos \"lib" "$formula_file" | cut -d '"' -f 2 | tr '\n' ' ')"
+    formula_deps=$(awk -F'"' '/^  on_linux do/,/^  end$/ {next}
+      /^[[:space:]]*depends_on "[^"]+"([[:space:]]*#.*)?$/ {printf "%s ", $2}' "$formula_file")
   fi
-  deps=()
   [[ -n "${list_deps[*]}" ]] && deps+=("${list_deps[@]}")
   [[ -n "${formula_deps[*]}" ]] && deps+=("${formula_deps[@]}")
-  [[ -n "${formula_deps_from_macos[*]}" ]] && deps+=("${formula_deps_from_macos[@]}")
+  for dep in $formula_deps; do
+    if [[ $dep == shivammathur/extensions/*@"$version" ]]; then
+      dep=${dep##*/}
+      deps+=("$(get_dependencies "${dep%@*}")")
+    fi
+  done
   echo "${deps[@]}"
 }
 
@@ -102,7 +107,7 @@ setup_extensions_helper() (
     local tmp
     tmp=$(mktemp "$cached_extension.XXXXXX") || return 1
     trap 'rm -f "$tmp"' EXIT
-    if brew install "$dependency_extension"; then
+    if brew install --ignore-dependencies "$dependency_extension"; then
       cp "$brew_prefix/opt/${dependency_extension##*/}/$dependency_extension_name.so" "$tmp" || return 1
     else
       extract_portable_extension "$dependency_extension" "$dependency_extension_name" "$tmp" || return 1
@@ -150,12 +155,13 @@ add_library_helper() (
 add_library() {
   lib=$1
   cache_dir=$2
-  brew list "$lib" &>/dev/null || brew install "$lib" || return 1
   local dependencies
-  dependencies=$(brew deps --formula "$lib") || return 1
+  dependencies=$(brew deps --formula --full-name --topological "$lib") || return 1
   IFS=' ' read -r -a deps_array <<<"${dependencies//$'\n'/ }"
   to_wait=()
-  for dep_name in "$lib" "${deps_array[@]}"; do
+  for dep_name in "${deps_array[@]}" "$lib"; do
+    [[ " ${php_libraries[*]} " == *" $dep_name "* ]] && continue
+    brew list "$dep_name" &>/dev/null || brew install --ignore-dependencies "$dep_name" || return 1
     dep_name="$(basename "$dep_name")"
     add_library_helper "$dep_name" "$cache_dir" "$3" &
     to_wait+=($!)
@@ -188,6 +194,7 @@ restore_library() {
   cache_dir=$1
   to_wait=()
   while read -r dep_name; do
+    [[ " ${php_libraries[*]} " == *" $dep_name "* ]] && continue
     restore_library_helper "$dep_name" "$cache_dir" &
     to_wait+=($!)
   done <"$cache_dir"/list
@@ -225,6 +232,8 @@ setup_dependencies() {
   IFS=' ' read -r -a extensions_array <<<"$(echo "$extensions" | sed -Ee "s/^|,\s*/ /g")"
   IFS=' ' read -r -a extensions_array <<<"$(filter_extensions "${extensions_array[@]}")"
   if [[ -n "${extensions_array[*]// /}" ]]; then
+    local -a php_libraries
+    IFS=' ' read -r -a php_libraries < "${script_dir:?}/../lists/darwin-php-libs" || return 1
     add_brew_tap "$php_tap"
     add_brew_tap "$ext_tap"        
     for extension in "${extensions_array[@]}"; do
@@ -232,6 +241,7 @@ setup_dependencies() {
       libraries_array=()
       extension_array=()
       for item in "${dependency_array[@]}"; do
+        [[ " ${php_libraries[*]} " == *" $item "* ]] && continue
         if ! [[ "$item" == *"shivammathur"* ]]; then
           libraries_array+=("$item")
         else
