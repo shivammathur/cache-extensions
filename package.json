@@ -42,7 +42,7 @@
     "@actions/cache": "^6.3.0",
     "@actions/core": "^3.0.1",
     "@actions/exec": "^3.0.0",
-    "setup-php": "^2.40.0"
+    "setup-php": "^2.41.0"
   },
   "devDependencies": {
     "@eslint/compat": "^2.1.1",
