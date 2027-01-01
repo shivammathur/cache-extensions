@@ -1,6 +1,6 @@
 {
   "name": "cache-extensions",
-  "version": "1.15.14",
+  "version": "1.15.15",
   "private": false,
   "description": "Cache PHP extensions in GitHub Actions",
   "type": "module",
