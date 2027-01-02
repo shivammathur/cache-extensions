@@ -132,6 +132,7 @@ data() {
     os=$os-$os_version-$arch
     dir=$(extension_dir_darwin "$api_version")
     sudo mkdir -p "$dir/deps" && fix_ownership "$dir" || return 1
+    [ "$version" = "8.7" ] && date='20270102'
   else
     os="Windows-$arch"
     dir='C:\\tools\\php\\ext'
